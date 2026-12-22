@@ -37,6 +37,7 @@ def form(parent, title, fields):
     for label, w in fields: f.addRow(label, w)
     bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); f.addRow(bb)
+    parent.dialog = d  # keeps the typed fields alive after the window closes
     return d.exec() == QDialog.Accepted
 
 def number(value=0):
