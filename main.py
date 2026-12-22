@@ -40,7 +40,7 @@ def form(parent, title, fields):
     for label, w in fields: f.addRow(label, w)
     bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); f.addRow(bb)
-    return d.exec() == QDialog.Accepted
+    return d if d.exec() == QDialog.Accepted else None
 
 def password():
     w = QLineEdit(); w.setEchoMode(QLineEdit.Password); return w
