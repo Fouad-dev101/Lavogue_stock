@@ -2,14 +2,17 @@ import sys, html, logging, datetime as dt
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QTextDocument, QPdfWriter, QPageSize, QColor
 from PySide6.QtWidgets import *
+from openpyxl import Workbook
+from openpyxl.styles import Font
 from db import Store, Err, DATA, show, milli
 from i18n import T, LANGS, UNITS
 
-STYLE = """QWidget{background:#f4f5f7;color:#1f2937;font-family:'Segoe UI';font-size:17px}
+STYLE = """QWidget{background:#fbfaf7;color:#222;font-family:'Segoe UI';font-size:17px}
 QLabel{background:transparent}
-QPushButton{background:white;border:1px solid #d5d8e0;padding:12px 18px;border-radius:12px}
-QLineEdit,QComboBox,QDoubleSpinBox,QTableWidget,QListWidget{background:white;padding:8px;border-radius:8px}
-QHeaderView::section{background:#1f2937;color:white;border:0;padding:10px}"""
+QPushButton{background:white;border:1px solid #d6d3cc;padding:10px 16px;border-radius:4px}
+QPushButton:hover{border-color:#9a7b22}
+QLineEdit,QComboBox,QDoubleSpinBox,QTableWidget{background:white;border:1px solid #d6d3cc;padding:8px;border-radius:4px}
+QHeaderView::section{background:#efece4;color:#222;border:0;padding:9px}"""
 
 db = None
 def lang(): return db.get("lang","ar")
@@ -31,14 +34,22 @@ def table(heads, rows):
         for j, v in enumerate(r): w.setItem(i, j, QTableWidgetItem(str(v)))
     return w
 
-def form(parent, title, fields):
+def form(parent, title, fields, check=None):
     d = QDialog(parent); d.setWindowTitle(title); d.setMinimumWidth(460); f = QFormLayout(d)
     for label, w in fields: f.addRow(label, w)
     bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
     bb.button(QDialogButtonBox.Ok).setText(t("yes")); bb.button(QDialogButtonBox.Cancel).setText(t("cancel"))
-    bb.accepted.connect(d.accept); bb.rejected.connect(d.reject); f.addRow(bb)
-    parent.dialog = d  # keeps the typed fields alive after the window closes
+    def accept():
+        try:
+            if check: check()
+            d.accept()
+        except Err as e: QMessageBox.warning(d, "LA VOGUE", t(str(e)))  # window stays open, nothing is lost
+    bb.accepted.connect(accept); bb.rejected.connect(d.reject); f.addRow(bb)
+    parent.dialog = d
     return d.exec() == QDialog.Accepted
+
+def names(kind, current=""):
+    w = QComboBox(); w.setEditable(True); w.addItems(db.names(kind)); w.setCurrentText(current); return w
 
 def number(value=0):
     w = QDoubleSpinBox(); w.setDecimals(3); w.setMaximum(1000000); w.setValue(value); w.selectAll(); return w
@@ -53,7 +64,7 @@ class Main(QMainWindow):
         self.uid = db.q("SELECT min(id) FROM users")[0][0]; self.go("home")
 
     def go(self, page):
-        self.page, self.cart, self.cat, self.text, self.who = page, {}, 0, "", ""; self.build()
+        self.page, self.cat, self.text = page, 0, ""; self.build()
 
     def build(self):
         QApplication.instance().setLayoutDirection(Qt.RightToLeft if lang()=="ar" else Qt.LeftToRight)
@@ -69,90 +80,78 @@ class Main(QMainWindow):
         pick = QComboBox(); pick.addItems(["العربية","Français","English"]); pick.setCurrentIndex(LANGS.index(lang()))
         pick.activated.connect(lambda i: (db.set("lang", LANGS[i]), QTimer.singleShot(0, self.build)))
         top.addWidget(pick); g = QGridLayout(); l.addLayout(g, 1)
-        tiles = [("dash","#2563eb"),("stock","#6d28d9"),("ins","#15803d"),
-                 ("outs","#b91c1c"),("hist","#c2410c"),("reports","#0f766e")]
-        for i, (k, color) in enumerate(tiles):
-            box = QVBoxLayout(); b = btn(box, t(k), lambda k=k: self.go(k), None, 180); b.setObjectName(k)
-            b.setStyleSheet(f"background:white;color:{color};border:1px solid #e5e7eb;border-top:10px solid {color};"
-                            "font-size:30px;font-weight:600"); g.addLayout(box, i//3, i%3)
+        fill = {"ins":"#245c3a", "outs":"#8c2f27"}
+        for i, k in enumerate(("ins","outs","stock","dash","hist","reports")):
+            box = QVBoxLayout(); b = btn(box, t(k), lambda k=k: self.go(k), None, 160); b.setObjectName(k)
+            b.setStyleSheet(f"background:{fill.get(k,'white')};color:{'white' if k in fill else '#222'};font-size:28px")
+            g.addLayout(box, i//3, i%3)
         ps = db.products(); foot = QLabel(f"{t('low')} : {sum(state(p)=='low' for p in ps)}      {t('out')} : {sum(state(p)=='out' for p in ps)}")
         foot.setAlignment(Qt.AlignCenter); l.addWidget(foot)
 
     def cards(self, l, click):
-        """search + colored category buttons + one card per product"""
-        search = QLineEdit(self.text); search.setPlaceholderText(t("search")); l.addWidget(search)
-        chips = QHBoxLayout(); l.addLayout(chips)
-        for i, n in [(0, t("all"))] + db.q("SELECT id,name FROM categories"):
-            btn(chips, n.split(" / ")[-1 if lang()=="ar" else 0], lambda i=i: (setattr(self,"cat",i), fill()),
-                "#111" if i == 0 else "#4f46e5")
+        row = QHBoxLayout(); l.addLayout(row)
+        search = QLineEdit(self.text); search.setPlaceholderText(t("search")); row.addWidget(search, 1)
+        cats = QComboBox(); cats.addItem(t("all"), 0); row.addWidget(cats)
+        for i, n in db.q("SELECT id,name FROM categories"): cats.addItem(n, i)
+        cats.setCurrentIndex(cats.findData(self.cat))
         area = QScrollArea(); area.setWidgetResizable(True); l.addWidget(area, 1)
         def fill():
+            self.text, self.cat = search.text(), cats.currentData()
             inner = QWidget(); g = QGridLayout(inner); g.setAlignment(Qt.AlignTop)
             ps = [p for p in db.products(self.text) if self.cat in (0, p[6])]
             for n, p in enumerate(sorted(ps, key=lambda p: (["out","low","ok"].index(state(p)), p[1]))):
-                box = QVBoxLayout()
-                b = btn(box, f"{p[1]}\n{show(p[3])}  {p[4]}\n{t(state(p))}", lambda p=p: click(p), None, 120)
-                b.setObjectName(f"p{p[0]}"); b.setStyleSheet(f"background:{TINT[state(p)]};font-weight:bold")
+                box = QVBoxLayout(); b = btn(box, f"{p[1]}\n{show(p[3])}  {p[4]}", lambda p=p: click(p), None, 100)
+                b.setObjectName(f"p{p[0]}")
+                b.setStyleSheet("border-left:8px solid " + {"out":"#b91c1c","low":"#d97706","ok":"#15803d"}[state(p)])
                 g.addLayout(box, n//3, n%3)
             area.setWidget(inner)
-        search.textChanged.connect(lambda s: (setattr(self,"text",s), fill())); fill()
+        search.textChanged.connect(lambda: fill()); cats.currentIndexChanged.connect(lambda: fill()); fill()
 
     def stock(self, l, top):
-        btn(top, t("new"), self.new, "#7c3aed").setObjectName("new"); self.cards(l, self.edit)
+        btn(top, t("new"), self.new).setObjectName("new"); self.cards(l, self.edit)
 
-    def ins(self, l, top): self.entry(l, top, "IN", "#16a34a")
-    def outs(self, l, top): self.entry(l, top, "OUT", "#dc2626")
+    def ins(self, l, top): self.entry(l, top, "IN")
+    def outs(self, l, top): self.entry(l, top, "OUT")
 
-    def entry(self, l, top, kind, color):
-        if kind == "IN": btn(top, t("new"), self.new, "#7c3aed")
-        row = QHBoxLayout(); l.addLayout(row, 1); left, right = QVBoxLayout(), QVBoxLayout()
-        row.addLayout(left, 3); row.addLayout(right, 1)
-        hint = QLabel(t("tap")); hint.setWordWrap(True); right.addWidget(hint)
-        basket = QListWidget(); right.addWidget(basket, 1)
-        who = QComboBox(); who.setEditable(True); who.addItems(db.names(kind)); who.setCurrentText(self.who)
-        who.setObjectName("who"); who.currentTextChanged.connect(lambda v: setattr(self, "who", v))
-        right.insertWidget(0, QLabel(t("who_in" if kind=="IN" else "who_out"))); right.insertWidget(1, who)
-        total_label = QLabel(); right.addWidget(total_label)
-        def draw():
-            basket.clear(); money = 0
-            for p, q, price in self.cart.values():
-                line = q*price/1000000; money += line
-                basket.addItem(f"✖  {p[1]} : {show(q)} {p[4]}" + (f"\n      {line:.2f} DH" if price else ""))
-            total_label.setText(f"{t('sum')} : {money:.2f} DH" if kind=="IN" else "")
-        def add(p):
-            q = number(1); quick = QWidget(); h = QHBoxLayout(quick)
-            for n in (1,5,10): btn(h, f"+{n}", lambda n=n: q.setValue(q.value()+n))
-            old = self.cart.get(p[0])
-            cost = number((old[2] if old else db.last_price(p[0]))/1000); cost.setDecimals(2)
-            fields = [(t("qty"),q), ("",quick)] + ([(t("price"),cost)] if kind=="IN" else [])
-            if form(self, f"{p[1]} ({show(p[3])} {p[4]})", fields):
-                total = milli(val(q)) + (old[1] if old else 0)
-                if total == 0: raise Err("bad_qty")
-                if kind == "OUT" and total > p[3]: raise Err("not_enough")
-                self.cart[p[0]] = (p, total, milli(val(cost)) if kind=="IN" else 0); draw()
-        def remove(item):
-            del self.cart[list(self.cart)[basket.row(item)]]; QTimer.singleShot(0, draw)
+    def entry(self, l, top, kind):
+        if kind == "IN": btn(top, t("new"), self.new).setObjectName("new")
+        btn(top, t("undo"), self.undo).setObjectName("undo")
+        l.addWidget(QLabel(t("pick"))); self.cards(l, lambda p: self.record(p, kind))
+
+    def record(self, p, kind):
+        last_qty, last_who, last_price = db.last(p[0], kind)
+        who, q = names(kind, last_who), number(last_qty/1000)
+        paid = number(last_qty*last_price/1000000); paid.setDecimals(2)
+        unit = [last_price/1000]
+        fields = [(t("who_in" if kind=="IN" else "who_out"), who), (f"{t('qty')} ({p[4]})", q)]
+        if kind == "IN":
+            fields.append((t("paid"), paid))
+            q.valueChanged.connect(lambda v: paid.setValue(v*unit[0]))  # price follows the quantity
+            paid.editingFinished.connect(lambda: unit.__setitem__(0, paid.value()/q.value() if q.value() else 0))
         def save():
-            if not self.cart: return
-            if not self.who.strip(): raise Err("need_who")
-            for pid, (p, q, price) in self.cart.items():
-                db.move(pid, kind, show(q), self.uid, "", self.who, show(price))
-            QMessageBox.information(self, "LA VOGUE", t("done")); self.go("home")
-        draw(); basket.itemClicked.connect(remove)
-        btn(right, t("save"), save, color, 80).setObjectName("save"); self.cards(left, add)
+            if not who.currentText().strip(): raise Err("need_who")
+            price = paid.value()/q.value() if kind=="IN" and q.value() else 0
+            db.move(p[0], kind, val(q), self.uid, "", who.currentText(), str(price))
+        if form(self, p[1], fields, save): self.build()
 
     def new(self):
         name, cat, unit, q, low = QLineEdit(), QComboBox(), QComboBox(), number(), number(1)
         for i, n in db.q("SELECT id,name FROM categories"): cat.addItem(n, i)
-        unit.addItems(UNITS)
-        if not form(self, t("new"), [(t("name"),name),(t("cat"),cat),(t("unit"),unit),(t("qty"),q),(t("min"),low)]): return
-        old = db.q("SELECT id,unit FROM products WHERE name=? AND active=0", name.text().strip())
-        if old: db.q("UPDATE products SET active=1 WHERE id=?", old[0][0])
-        db.save_product(old[0][0] if old else None, name.text(), cat.currentData(),
-                        old[0][1] if old else unit.currentText(), val(low))
-        pid = db.q("SELECT id FROM products WHERE name=?", name.text().strip())[0][0]
-        if q.value() > 0: db.move(pid, "FIX", val(q), self.uid, "start")
-        self.build()
+        unit.addItems(UNITS); buying = self.page == "ins"
+        who, paid = names("IN"), number(); paid.setDecimals(2)
+        fields = [(t("name"),name),(t("cat"),cat),(t("unit"),unit),(t("qty"),q),(t("min"),low)]
+        if buying: fields[:0] = [(t("who_in"), who)]; fields.insert(5, (t("paid"), paid))
+        def save():
+            if buying and not who.currentText().strip(): raise Err("need_who")
+            old = db.q("SELECT id,unit FROM products WHERE name=? AND active=0", name.text().strip())
+            if old: db.q("UPDATE products SET active=1 WHERE id=?", old[0][0])
+            db.save_product(old[0][0] if old else None, name.text(), cat.currentData(),
+                            old[0][1] if old else unit.currentText(), val(low))
+            pid = db.q("SELECT id FROM products WHERE name=?", name.text().strip())[0][0]
+            if q.value() > 0:
+                if buying: db.move(pid, "IN", val(q), self.uid, "", who.currentText(), str(paid.value()/q.value()))
+                else: db.move(pid, "FIX", val(q), self.uid, "start")
+        if form(self, t("new"), fields, save): self.build()
 
     def edit(self, p):
         name, cat, q, low, gone = QLineEdit(p[1]), QComboBox(), number(p[3]/1000), number(p[5]/1000), QCheckBox(t("remove"))
@@ -185,7 +184,7 @@ class Main(QMainWindow):
             box = QVBoxLayout(); tables.addLayout(box); box.addWidget(QLabel(t(title))); box.addWidget(table(heads, rows))
 
     def hist(self, l, top):
-        btn(top, t("undo"), self.undo, "#c2410c").setObjectName("undo")
+        btn(top, t("undo"), self.undo).setObjectName("undo")
         w = table(HIST, self.moves()); l.addWidget(w)
         for i in range(w.rowCount()):
             w.item(i,2).setBackground(QColor("#dcfce7" if w.item(i,2).text()[0]=="+" else "#fecaca"))
@@ -196,19 +195,39 @@ class Main(QMainWindow):
         if not last or last[0][2] == "undo": raise Err("nothing")
         pid, delta, _, qty, name, who, price = last[0]
         if form(self, t("undo"), [(name, QLabel(("+" if delta>0 else "-")+show(abs(delta))))]):
-            db.move(pid, "FIX", f"{(qty-delta)/1000:.3f}", self.uid, "undo", who, show(price)); self.build()
+            db.move(pid, "FIX", f"{(qty-delta)/1000:.3f}", self.uid, "undo", who, str(price/1000)); self.build()
 
     def reports(self, l, top):
         today = dt.date.today().isoformat(); stock = ["name","qty","unit","status"]
-        for k, c, heads, rows in (("pdf","#2563eb",stock,lambda: self.rows()),
-                ("pdf_buy","#ea580c",stock,lambda: self.rows(True)),
-                ("pdf_day","#0d9488",HIST,lambda: self.moves(today,today))):
+        for k, c, heads, rows in (("pdf",None,stock,lambda: self.rows()),
+                ("pdf_buy",None,stock,lambda: self.rows(True)),
+                ("pdf_day",None,HIST,lambda: self.moves(today,today))):
             btn(l, t(k), lambda k=k, h=heads, r=rows: self.pdf(k, h, r()), c, 100).setObjectName(k)
-        btn(l, t("backup"), self.backup, "#111", 100).setObjectName("backup"); l.addStretch()
+        btn(l, t("excel"), self.excel, "#245c3a", 100).setObjectName("excel")
+        btn(l, t("backup"), self.backup, None, 100).setObjectName("backup"); l.addStretch()
 
     def pdf(self, key, heads, rows):
         path, _ = QFileDialog.getSaveFileName(self, "PDF", f"lavogue_{dt.date.today()}.pdf", "PDF (*.pdf)")
         if path: write_pdf(path, t(key), [t(h) for h in heads], rows); QMessageBox.information(self, "LA VOGUE", t("done"))
+
+    def excel(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Excel", f"lavogue_{dt.date.today()}.xlsx", "Excel (*.xlsx)")
+        if not path: return
+        def num(v):
+            try: return float(v)
+            except ValueError: return v
+        book = Workbook(); book.remove(book.active)
+        for key, heads, rows, numeric in (("stock", ["name","qty","unit","status"], self.rows(), {1}),
+                ("buy", ["name","qty","unit","status"], self.rows(True), {1}), ("hist", HIST, self.moves(), {2,3,5,6})):
+            sheet = book.create_sheet(t(key)[:31]); sheet.sheet_view.rightToLeft = lang() == "ar"
+            sheet.append([t(h) for h in heads])
+            for r, row in enumerate(rows, 2):
+                for c, v in enumerate(row, 1):
+                    cell = sheet.cell(r, c, num(v) if c-1 in numeric and v != "" else v)
+                    if isinstance(cell.value, str): cell.data_type = "s"  # typed text is never a formula
+            for cell in sheet[1]: cell.font = Font(bold=True); sheet.column_dimensions[cell.column_letter].width = 24
+            sheet.freeze_panes = "A2"
+        book.save(path); QMessageBox.information(self, "LA VOGUE", t("done"))
 
     def backup(self):
         folder = QFileDialog.getExistingDirectory(self)

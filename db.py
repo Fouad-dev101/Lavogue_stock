@@ -67,7 +67,7 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
 
     def move(self, pid, kind, qty, uid, note="", who="", price="0"):
         """kind: IN, OUT, or FIX (qty = what was counted on the shelf)."""
-        n, cost = milli(qty), milli(price)
+        n, cost = milli(qty), float(price)*1000
         if kind != "FIX" and n == 0: raise Err("bad_qty")
         if kind == "FIX" and not note.strip(): raise Err("need_note")
         self.q("BEGIN IMMEDIATE")
@@ -94,6 +94,11 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
     def last_price(self, pid):
         r = self.q("SELECT price FROM moves WHERE pid=? AND kind='IN' AND price>0 ORDER BY id DESC LIMIT 1", pid)
         return r[0][0] if r else 0
+
+    def last(self, pid, kind):
+        """what was typed last time: (qty, who, unit price)"""
+        r = self.q("SELECT abs(delta),who,price FROM moves WHERE pid=? AND kind=? AND note<>'undo' ORDER BY id DESC LIMIT 1", pid, kind)
+        return r[0] if r else (1000, "", 0)
 
     def names(self, kind):
         return [r[0] for r in self.q("SELECT DISTINCT who FROM moves WHERE kind=? AND who<>'' ORDER BY who", kind)]

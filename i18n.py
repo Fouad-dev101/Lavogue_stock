@@ -51,7 +51,10 @@ sum|Total|Total|المجموع
 value|Valeur du stock (DH)|Stock value (DH)|قيمة المخزون (درهم)
 month|Achats du mois par fournisseur|This month's purchases by supplier|مشتريات الشهر حسب المورّد
 need_who|Écrivez qui.|Say who.|اكتبي من.
-who|Qui|Who|من"""
+who|Qui|Who|من
+paid|Prix total payé (DH)|Total price paid (DH)|الثمن الإجمالي (درهم)
+excel|Exporter vers Excel|Export to Excel|تصدير إلى Excel
+pick|Touchez le produit.|Tap the product.|اضغطي على المنتج."""
 T = {l.split("|")[0]: l.split("|")[1:] for l in _T.splitlines()}
 LANGS = ["ar", "fr", "en"]
 UNITS = ["Pièce / قطعة","Carton / كرتون","Bouteille / قنينة","Paquet / رزمة","Sac / كيس","Boîte / علبة",

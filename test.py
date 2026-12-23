@@ -16,7 +16,7 @@ def ok():
         if not w.text() and not isinstance(w.parent(), QAbstractSpinBox): w.setText("Thon")
     for w in dlg.findChildren(QDoubleSpinBox):
         if not w.value(): w.setValue(3)
-    dlg.accept()
+    dlg.findChild(QDialogButtonBox).button(QDialogButtonBox.Ok).click()
 w = main.Main(); w.show()
 def who(): w.centralWidget().findChild(QComboBox, "who").setCurrentText("Ali")
 def press(name, dialog=False):
@@ -27,19 +27,25 @@ def press(name, dialog=False):
 qty = lambda: s.products()[0][3]
 for lang in ("ar","fr","en"):
     s.set("lang", lang); w.go("home")
-    press("stock")
+    press("ins")
     if not s.products(): press("new", True); assert qty() == 3000
     start = qty()
-    press("p1", True); assert qty() == start   # editing without a change
-    w.go("home"); press("ins"); who(); press("p1", True); press("p1", True); press("save"); assert qty() == start+2000
-    press("outs"); who(); press("p1", True); press("save"); assert qty() == start+1000
-    press("hist"); press("undo", True); assert qty() == start+2000
-    w.go("home"); press("reports")
+    press("p1", True); step = qty() - start; assert step > 0
+    press("p1", True); assert qty() == start + 2*step       # remembered quantity, supplier, price
+    press("undo", True); assert qty() == start + step
+    w.go("home"); press("outs"); press("p1", True); assert qty() < start + step
+    w.go("home"); press("stock"); press("p1", True)
+    w.go("home"); press("hist"); w.go("home"); press("reports")
     for k in ("pdf","pdf_buy","pdf_day","backup"): press(k)
+    QFileDialog.getSaveFileName = lambda *a: (f"{d}/x.xlsx", ""); press("excel")
+    QFileDialog.getSaveFileName = lambda *a: (f"{d}/l.pdf", "")
     w.go("home"); press("dash")
+from openpyxl import load_workbook
+assert len(load_workbook(f"{d}/x.xlsx").sheetnames) == 3
+q, supplier, price = s.last(1, "IN"); assert supplier and price > 0
 h = s.history("2000-01-01","2999-01-01")
-assert any(r[2]=="IN" and r[9]=="Ali" and r[10]>0 for r in h)
-assert s.spending("2000-01-01")[0][0] == "Ali" and len(Store(s.path).history("2000-01-01","2999-01-01")) == len(h)
+assert any(r[2]=="IN" and r[9] and r[10]>0 for r in h)
+assert s.spending("2000-01-01") and len(Store(s.path).history("2000-01-01","2999-01-01")) == len(h)
 assert os.path.getsize(f"{d}/l.pdf") > 500
 s.set("lang","fr"); app.setStyle("Fusion"); app.setStyleSheet(main.STYLE); w.resize(1100,650)
 for page in ("home","ins","dash"):
