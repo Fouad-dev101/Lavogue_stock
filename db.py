@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY,pid INT REFERENCES produ
  before INT,after INT,at TEXT,uid INT REFERENCES users,note TEXT);
 CREATE TRIGGER IF NOT EXISTS no_edit BEFORE UPDATE ON moves BEGIN SELECT RAISE(ABORT,'locked'); END;
 CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(ABORT,'locked'); END;""")
+        have = [r[1] for r in self.q("PRAGMA table_info(moves)")]
+        for col, kind in (("who","TEXT DEFAULT ''"), ("price","INT DEFAULT 0")):
+            if col not in have: self.q(f"ALTER TABLE moves ADD COLUMN {col} {kind}")
         if not self.q("SELECT 1 FROM categories"):
             for n in ("Alimentation / مواد غذائية","Boissons / مشروبات","Nettoyage / تنظيف",
                       "Cuisine / مطبخ","Emballages / تغليف","Autres / أخرى"):
@@ -62,9 +65,9 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
             else: self.q("INSERT INTO products(name,cat,unit,min) VALUES(?,?,?,?)", *a)
         except sqlite3.IntegrityError: raise Err("duplicate")
 
-    def move(self, pid, kind, qty, uid, note=""):
+    def move(self, pid, kind, qty, uid, note="", who="", price="0"):
         """kind: IN, OUT, or FIX (qty = what was counted on the shelf)."""
-        n = milli(qty)
+        n, cost = milli(qty), milli(price)
         if kind != "FIX" and n == 0: raise Err("bad_qty")
         if kind == "FIX" and not note.strip(): raise Err("need_note")
         self.q("BEGIN IMMEDIATE")
@@ -73,8 +76,8 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
             new = old+n if kind=="IN" else old-n if kind=="OUT" else n
             if new < 0: raise Err("not_enough")
             self.q("UPDATE products SET qty=? WHERE id=?", new, pid)
-            self.q("INSERT INTO moves(pid,kind,delta,before,after,at,uid,note) VALUES(?,?,?,?,?,?,?,?)",
-                   pid, kind, new-old, old, new, dt.datetime.now().isoformat(" ","seconds"), uid, note.strip())
+            self.q("INSERT INTO moves(pid,kind,delta,before,after,at,uid,note,who,price) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   pid, kind, new-old, old, new, dt.datetime.now().isoformat(" ","seconds"), uid, note.strip(), who.strip(), cost)
             self.q("COMMIT")
         except BaseException:
             self.q("ROLLBACK"); raise
@@ -84,9 +87,21 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
             ON c.id=p.cat WHERE p.active=1 AND (p.name LIKE ? OR c.name LIKE ?) ORDER BY p.name""", f"%{text}%", f"%{text}%")
 
     def history(self, start, end):
-        return self.q("""SELECT m.at,p.name,m.kind,m.delta,p.unit,m.before,m.after,u.name,m.note FROM moves m
+        return self.q("""SELECT m.at,p.name,m.kind,m.delta,p.unit,m.before,m.after,u.name,m.note,m.who,m.price FROM moves m
             JOIN products p ON p.id=m.pid JOIN users u ON u.id=m.uid
             WHERE date(m.at) BETWEEN ? AND ? ORDER BY m.id DESC""", start, end)
+
+    def last_price(self, pid):
+        r = self.q("SELECT price FROM moves WHERE pid=? AND kind='IN' AND price>0 ORDER BY id DESC LIMIT 1", pid)
+        return r[0][0] if r else 0
+
+    def names(self, kind):
+        return [r[0] for r in self.q("SELECT DISTINCT who FROM moves WHERE kind=? AND who<>'' ORDER BY who", kind)]
+
+    def spending(self, since):
+        """money per supplier; an undone entry is subtracted"""
+        return self.q("""SELECT who, sum(delta*price)/1000000.0 FROM moves WHERE price>0 AND (kind='IN' OR note='undo')
+            AND date(at)>=? GROUP BY who HAVING sum(delta*price)<>0 ORDER BY 2 DESC""", since)
 
     def backup(self, folder):
         dest = Path(folder)/f"lavogue_{dt.datetime.now():%Y%m%d_%H%M%S}.db"

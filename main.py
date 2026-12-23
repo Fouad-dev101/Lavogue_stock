@@ -5,11 +5,11 @@ from PySide6.QtWidgets import *
 from db import Store, Err, DATA, show, milli
 from i18n import T, LANGS, UNITS
 
-STYLE = """QWidget{background:#f6f7fb;color:#161616;font-size:18px}
+STYLE = """QWidget{background:#f4f5f7;color:#1f2937;font-family:'Segoe UI';font-size:17px}
 QLabel{background:transparent}
 QPushButton{background:white;border:1px solid #d5d8e0;padding:12px 18px;border-radius:12px}
 QLineEdit,QComboBox,QDoubleSpinBox,QTableWidget,QListWidget{background:white;padding:8px;border-radius:8px}
-QHeaderView::section{background:#111;color:#d4af37;padding:8px}"""
+QHeaderView::section{background:#1f2937;color:white;border:0;padding:10px}"""
 
 db = None
 def lang(): return db.get("lang","ar")
@@ -44,6 +44,8 @@ def number(value=0):
     w = QDoubleSpinBox(); w.setDecimals(3); w.setMaximum(1000000); w.setValue(value); w.selectAll(); return w
 def val(w): return f"{w.value():.3f}"
 
+HIST = ["date","name","change","qty","who","price","amount"]
+
 class Main(QMainWindow):
     def __init__(self):
         super().__init__(); self.setWindowTitle("LA VOGUE STOCK"); self.resize(1100, 700)
@@ -51,7 +53,7 @@ class Main(QMainWindow):
         self.uid = db.q("SELECT min(id) FROM users")[0][0]; self.go("home")
 
     def go(self, page):
-        self.page, self.cart, self.cat, self.text = page, {}, 0, ""; self.build()
+        self.page, self.cart, self.cat, self.text, self.who = page, {}, 0, "", ""; self.build()
 
     def build(self):
         QApplication.instance().setLayoutDirection(Qt.RightToLeft if lang()=="ar" else Qt.LeftToRight)
@@ -67,11 +69,14 @@ class Main(QMainWindow):
         pick = QComboBox(); pick.addItems(["العربية","Français","English"]); pick.setCurrentIndex(LANGS.index(lang()))
         pick.activated.connect(lambda i: (db.set("lang", LANGS[i]), QTimer.singleShot(0, self.build)))
         top.addWidget(pick); g = QGridLayout(); l.addLayout(g, 1)
-        tiles = [("dash","📊","#2563eb"),("stock","📦","#7c3aed"),("ins","📥","#16a34a"),
-                 ("outs","📤","#dc2626"),("hist","🕘","#ea580c"),("reports","📄","#0d9488")]
-        for i, (k, icon, color) in enumerate(tiles):
-            box = QVBoxLayout(); b = btn(box, f"{icon}\n{t(k)}", lambda k=k: self.go(k), color, 190)
-            b.setObjectName(k); b.setStyleSheet(b.styleSheet()+";font-size:32px"); g.addLayout(box, i//3, i%3)
+        tiles = [("dash","#2563eb"),("stock","#6d28d9"),("ins","#15803d"),
+                 ("outs","#b91c1c"),("hist","#c2410c"),("reports","#0f766e")]
+        for i, (k, color) in enumerate(tiles):
+            box = QVBoxLayout(); b = btn(box, t(k), lambda k=k: self.go(k), None, 180); b.setObjectName(k)
+            b.setStyleSheet(f"background:white;color:{color};border:1px solid #e5e7eb;border-top:10px solid {color};"
+                            "font-size:30px;font-weight:600"); g.addLayout(box, i//3, i%3)
+        ps = db.products(); foot = QLabel(f"{t('low')} : {sum(state(p)=='low' for p in ps)}      {t('out')} : {sum(state(p)=='out' for p in ps)}")
+        foot.setAlignment(Qt.AlignCenter); l.addWidget(foot)
 
     def cards(self, l, click):
         """search + colored category buttons + one card per product"""
@@ -104,22 +109,35 @@ class Main(QMainWindow):
         row.addLayout(left, 3); row.addLayout(right, 1)
         hint = QLabel(t("tap")); hint.setWordWrap(True); right.addWidget(hint)
         basket = QListWidget(); right.addWidget(basket, 1)
+        who = QComboBox(); who.setEditable(True); who.addItems(db.names(kind)); who.setCurrentText(self.who)
+        who.setObjectName("who"); who.currentTextChanged.connect(lambda v: setattr(self, "who", v))
+        right.insertWidget(0, QLabel(t("who_in" if kind=="IN" else "who_out"))); right.insertWidget(1, who)
+        total_label = QLabel(); right.addWidget(total_label)
         def draw():
-            basket.clear()
-            for p, q in self.cart.values(): basket.addItem(f"✖  {p[1]} : {show(q)} {p[4]}")
+            basket.clear(); money = 0
+            for p, q, price in self.cart.values():
+                line = q*price/1000000; money += line
+                basket.addItem(f"✖  {p[1]} : {show(q)} {p[4]}" + (f"\n      {line:.2f} DH" if price else ""))
+            total_label.setText(f"{t('sum')} : {money:.2f} DH" if kind=="IN" else "")
         def add(p):
             q = number(1); quick = QWidget(); h = QHBoxLayout(quick)
             for n in (1,5,10): btn(h, f"+{n}", lambda n=n: q.setValue(q.value()+n))
-            if form(self, f"{p[1]} ({show(p[3])} {p[4]})", [(t("qty"),q), ("",quick)]):
-                total = milli(val(q)) + self.cart.get(p[0], (p,0))[1]
+            old = self.cart.get(p[0])
+            cost = number((old[2] if old else db.last_price(p[0]))/1000); cost.setDecimals(2)
+            fields = [(t("qty"),q), ("",quick)] + ([(t("price"),cost)] if kind=="IN" else [])
+            if form(self, f"{p[1]} ({show(p[3])} {p[4]})", fields):
+                total = milli(val(q)) + (old[1] if old else 0)
                 if total == 0: raise Err("bad_qty")
                 if kind == "OUT" and total > p[3]: raise Err("not_enough")
-                self.cart[p[0]] = (p, total); draw()
+                self.cart[p[0]] = (p, total, milli(val(cost)) if kind=="IN" else 0); draw()
         def remove(item):
             del self.cart[list(self.cart)[basket.row(item)]]; QTimer.singleShot(0, draw)
         def save():
-            for pid, (p, q) in self.cart.items(): db.move(pid, kind, show(q), self.uid)
-            if self.cart: QMessageBox.information(self, "LA VOGUE", t("done")); self.go("home")
+            if not self.cart: return
+            if not self.who.strip(): raise Err("need_who")
+            for pid, (p, q, price) in self.cart.items():
+                db.move(pid, kind, show(q), self.uid, "", self.who, show(price))
+            QMessageBox.information(self, "LA VOGUE", t("done")); self.go("home")
         draw(); basket.itemClicked.connect(remove)
         btn(right, t("save"), save, color, 80).setObjectName("save"); self.cards(left, add)
 
@@ -150,36 +168,41 @@ class Main(QMainWindow):
         return [(p[1], show(p[3]), p[4], t(state(p))) for p in db.products() if not buy or state(p) != "ok"]
 
     def moves(self, start="2000-01-01", end="2999-12-31"):
-        return [(r[0][:16], r[1], ("+" if r[3]>0 else "-")+show(abs(r[3])), show(r[6])) for r in db.history(start,end)]
+        return [(r[0][:16], r[1], ("+" if r[3]>0 else "-")+show(abs(r[3])), show(r[6]), r[9] or "",
+                 f"{r[10]/1000:.2f}" if r[10] else "", f"{r[3]*r[10]/1000000:.2f}" if r[10] else "")
+                for r in db.history(start,end)]
 
     def dash(self, l, top):
-        today = dt.date.today().isoformat(); h = db.history(today, today); ps = db.products()
+        today = dt.date.today(); ps = db.products()
+        value = sum(p[3]*db.last_price(p[0]) for p in ps)/1000000
         row = QHBoxLayout(); l.addLayout(row)
-        for k, v, c in (("total",len(ps),"#2563eb"), ("low",sum(state(p)=="low" for p in ps),"#ea580c"),
-                        ("out",sum(state(p)=="out" for p in ps),"#dc2626"),
-                        ("ins",sum(r[2]=="IN" for r in h),"#16a34a"), ("outs",sum(r[2]=="OUT" for r in h),"#0d9488")):
+        for k, v, c in (("total",len(ps),"#2563eb"), ("low",sum(state(p)=="low" for p in ps),"#c2410c"),
+                        ("out",sum(state(p)=="out" for p in ps),"#b91c1c"), ("value",f"{value:.2f}","#15803d")):
             btn(row, f"{v}\n{t(k)}", lambda: None, c, 110)
-        l.addWidget(QLabel(t("buy"))); l.addWidget(table(["name","qty","unit","status"], self.rows(True)))
+        tables = QHBoxLayout(); l.addLayout(tables)
+        for title, heads, rows in (("buy", ["name","qty","unit","status"], self.rows(True)),
+                ("month", ["who_in","amount"], [(w, f"{m:.2f}") for w, m in db.spending(today.replace(day=1).isoformat())])):
+            box = QVBoxLayout(); tables.addLayout(box); box.addWidget(QLabel(t(title))); box.addWidget(table(heads, rows))
 
     def hist(self, l, top):
-        btn(top, t("undo"), self.undo, "#ea580c").setObjectName("undo")
-        w = table(["date","name","change","qty"], self.moves()); l.addWidget(w)
+        btn(top, t("undo"), self.undo, "#c2410c").setObjectName("undo")
+        w = table(HIST, self.moves()); l.addWidget(w)
         for i in range(w.rowCount()):
             w.item(i,2).setBackground(QColor("#dcfce7" if w.item(i,2).text()[0]=="+" else "#fecaca"))
 
     def undo(self):
-        last = db.q("""SELECT m.pid,m.delta,m.note,p.qty,p.name FROM moves m JOIN products p ON p.id=m.pid
+        last = db.q("""SELECT m.pid,m.delta,m.note,p.qty,p.name,m.who,m.price FROM moves m JOIN products p ON p.id=m.pid
                        WHERE p.active=1 ORDER BY m.id DESC LIMIT 1""")
         if not last or last[0][2] == "undo": raise Err("nothing")
-        pid, delta, _, qty, name = last[0]
+        pid, delta, _, qty, name, who, price = last[0]
         if form(self, t("undo"), [(name, QLabel(("+" if delta>0 else "-")+show(abs(delta))))]):
-            db.move(pid, "FIX", f"{(qty-delta)/1000:.3f}", self.uid, "undo"); self.build()
+            db.move(pid, "FIX", f"{(qty-delta)/1000:.3f}", self.uid, "undo", who, show(price)); self.build()
 
     def reports(self, l, top):
         today = dt.date.today().isoformat(); stock = ["name","qty","unit","status"]
         for k, c, heads, rows in (("pdf","#2563eb",stock,lambda: self.rows()),
                 ("pdf_buy","#ea580c",stock,lambda: self.rows(True)),
-                ("pdf_day","#0d9488",["date","name","change","qty"],lambda: self.moves(today,today))):
+                ("pdf_day","#0d9488",HIST,lambda: self.moves(today,today))):
             btn(l, t(k), lambda k=k, h=heads, r=rows: self.pdf(k, h, r()), c, 100).setObjectName(k)
         btn(l, t("backup"), self.backup, "#111", 100).setObjectName("backup"); l.addStretch()
 

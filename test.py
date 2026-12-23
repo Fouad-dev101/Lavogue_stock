@@ -18,6 +18,7 @@ def ok():
         if not w.value(): w.setValue(3)
     dlg.accept()
 w = main.Main(); w.show()
+def who(): w.centralWidget().findChild(QComboBox, "who").setCurrentText("Ali")
 def press(name, dialog=False):
     app.processEvents()
     if dialog: QTimer.singleShot(100, ok)
@@ -30,14 +31,17 @@ for lang in ("ar","fr","en"):
     if not s.products(): press("new", True); assert qty() == 3000
     start = qty()
     press("p1", True); assert qty() == start   # editing without a change
-    w.go("home"); press("ins"); press("p1", True); press("p1", True); press("save"); assert qty() == start+2000
-    press("outs"); press("p1", True); press("save"); assert qty() == start+1000
+    w.go("home"); press("ins"); who(); press("p1", True); press("p1", True); press("save"); assert qty() == start+2000
+    press("outs"); who(); press("p1", True); press("save"); assert qty() == start+1000
     press("hist"); press("undo", True); assert qty() == start+2000
     w.go("home"); press("reports")
     for k in ("pdf","pdf_buy","pdf_day","backup"): press(k)
     w.go("home"); press("dash")
+h = s.history("2000-01-01","2999-01-01")
+assert any(r[2]=="IN" and r[9]=="Ali" and r[10]>0 for r in h)
+assert s.spending("2000-01-01")[0][0] == "Ali" and len(Store(s.path).history("2000-01-01","2999-01-01")) == len(h)
 assert os.path.getsize(f"{d}/l.pdf") > 500
 s.set("lang","fr"); app.setStyle("Fusion"); app.setStyleSheet(main.STYLE); w.resize(1100,650)
-for page in ("home","ins"):
+for page in ("home","ins","dash"):
     w.go(page); app.processEvents(); app.processEvents(); w.grab().save(f"/home/claude/{page}.png")
 print("ALL TESTS PASSED")
