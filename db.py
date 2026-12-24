@@ -35,6 +35,9 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
         have = [r[1] for r in self.q("PRAGMA table_info(moves)")]
         for col, kind in (("who","TEXT DEFAULT ''"), ("price","INT DEFAULT 0")):
             if col not in have: self.q(f"ALTER TABLE moves ADD COLUMN {col} {kind}")
+        for tab, col, kind in (("moves","payer","TEXT DEFAULT ''"), ("products","sub","TEXT DEFAULT ''"),
+                               ("products","per","REAL DEFAULT 1"), ("products","supplier","TEXT DEFAULT ''")):
+            if col not in [r[1] for r in self.q(f"PRAGMA table_info({tab})")]: self.q(f"ALTER TABLE {tab} ADD COLUMN {col} {kind}")
         if not self.q("SELECT 1 FROM categories"):
             for n in ("Alimentation / مواد غذائية","Boissons / مشروبات","Nettoyage / تنظيف",
                       "Cuisine / مطبخ","Emballages / تغليف","Autres / أخرى"):
@@ -65,7 +68,7 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
             else: self.q("INSERT INTO products(name,cat,unit,min) VALUES(?,?,?,?)", *a)
         except sqlite3.IntegrityError: raise Err("duplicate")
 
-    def move(self, pid, kind, qty, uid, note="", who="", price="0"):
+    def move(self, pid, kind, qty, uid, note="", who="", price="0", payer=""):
         """kind: IN, OUT, or FIX (qty = what was counted on the shelf)."""
         n, cost = milli(qty), float(price)*1000
         if kind != "FIX" and n == 0: raise Err("bad_qty")
@@ -76,8 +79,8 @@ CREATE TRIGGER IF NOT EXISTS no_del BEFORE DELETE ON moves BEGIN SELECT RAISE(AB
             new = old+n if kind=="IN" else old-n if kind=="OUT" else n
             if new < 0: raise Err("not_enough")
             self.q("UPDATE products SET qty=? WHERE id=?", new, pid)
-            self.q("INSERT INTO moves(pid,kind,delta,before,after,at,uid,note,who,price) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                   pid, kind, new-old, old, new, dt.datetime.now().isoformat(" ","seconds"), uid, note.strip(), who.strip(), cost)
+            self.q("INSERT INTO moves(pid,kind,delta,before,after,at,uid,note,who,price,payer) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   pid, kind, new-old, old, new, dt.datetime.now().isoformat(" ","seconds"), uid, note.strip(), who.strip(), cost, payer.strip())
             self.q("COMMIT")
         except BaseException:
             self.q("ROLLBACK"); raise
