@@ -1,5 +1,7 @@
 name: Build Windows exe
 on: [push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -10,5 +12,6 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python test.py
       - run: pyinstaller --onefile --windowed --name LA_VOGUE_STOCK main.py
-      - uses: actions/upload-artifact@v4
-        with: {name: LA_VOGUE_STOCK, path: dist/LA_VOGUE_STOCK.exe}
+      - run: gh release create v${{ github.run_number }} dist/LA_VOGUE_STOCK.exe --title "Version ${{ github.run_number }}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
